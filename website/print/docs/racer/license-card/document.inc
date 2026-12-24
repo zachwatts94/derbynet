@@ -43,7 +43,8 @@ class CardLicenseDocument extends PrintableRacerDocument {
                                'default' => self::Today()),
       'pack_name' => array('type' => 'string',
                            'desc' => 'Pack name',
-                           'default' => 'Cub Scout Pack 525'),
+                           // Each event's database can have its own.
+                           'default' => read_raceinfo('card-pack_name', 'Cub Scout Pack 525')),
       'expires' => array('type' => 'string',
                          'desc' => 'Expires',
                          'default' => 'Next Derby'),

@@ -1,0 +1,86 @@
+#!/bin/bash
+# Make DerbyNet event databases from a configured template.  Run on the server.
+#
+#   sudo derbynet-event template SOURCE.sqlite3
+#       Save SOURCE's groups, awards, scenes, screens and settings as the
+#       template, without its racers, schedules, results or logs.
+#   sudo derbynet-event new YEAR/NAME "Name on license cards"
+#       Create an event from the template, with its own photo and video folders.
+#
+# SOURCE is only read, and an event that already exists is never touched.
+# Switch events on DerbyNet's Set-Up page with "Choose Database".
+set -euo pipefail
+
+DATA="${DERBYNET_DATA_DIR:-/var/lib/derbynet}"
+TEMPLATE="$DATA/template/derbynet.sqlite3"
+
+fail() { echo "$*" >&2; exit 1; }
+
+case "${1:-}" in
+template)
+  [ $# -eq 2 ] && [ -f "$2" ] || fail "usage: $0 template SOURCE.sqlite3"
+  mkdir -p "$DATA/template"
+  new="$TEMPLATE.new"
+  rm -f "$new"
+  sqlite3 -readonly "$2" ".backup '$new'"
+  sqlite3 -bail "$new" <<'SQL'
+BEGIN;
+DELETE FROM RaceChart;
+DELETE FROM Roster;
+DELETE FROM RegistrationInfo;
+DELETE FROM CheckinAudit;
+DELETE FROM Events;
+DELETE FROM EventLaneDetails;
+DELETE FROM MessageQueue;
+DELETE FROM Votes;
+DELETE FROM Voters;
+DELETE FROM ActionHistory;
+DELETE FROM PrintJobs;
+DELETE FROM sqlite_sequence;
+UPDATE Awards SET racerid = 0;
+DELETE FROM RaceInfo WHERE itemkey IN
+  ('ClassID', 'RoundID', 'Heat', 'NowRacingState', 'last_heat',
+   'current_award_key', 'reveal_current_award', 'refused-results', 'remote-start-go',
+   'replay_last_contact', 'replay_reported', 'replay_state', 'card-pack_name',
+   'photo-directory', 'car-photo-directory', 'video-directory', 'logs-directory')
+  OR itemkey LIKE 'timer-%' OR itemkey LIKE 'timer\_%' ESCAPE '\' OR itemkey LIKE 'tt-%';
+-- Start on the first scene.
+UPDATE RaceInfo SET itemvalue = (SELECT sceneid FROM Scenes ORDER BY sortorder, sceneid LIMIT 1)
+  WHERE itemkey = 'current_scene';
+UPDATE Kiosks SET page = COALESCE(
+  (SELECT sk.page FROM SceneKiosk sk
+    WHERE sk.kiosk_name = Kiosks.name
+      AND sk.sceneid = (SELECT itemvalue FROM RaceInfo WHERE itemkey = 'current_scene')), page);
+COMMIT;
+VACUUM;
+SQL
+  [ "$(sqlite3 "$new" 'PRAGMA integrity_check')" = ok ] || fail "The new template is damaged; not installed."
+  [ ! -f "$TEMPLATE" ] || mv "$TEMPLATE" "$TEMPLATE.$(date +%Y%m%d-%H%M%S)"
+  chmod 444 "$new"
+  mv "$new" "$TEMPLATE"
+  echo "Template saved: $TEMPLATE"
+  ;;
+new)
+  [ $# -eq 3 ] || fail "usage: $0 new YEAR/NAME \"Name on license cards\""
+  [[ "$2" =~ ^[0-9]{4}/[A-Za-z0-9_-]+$ ]] || fail "Use YEAR/NAME, with only letters, digits, - and _ in NAME."
+  [ -f "$TEMPLATE" ] || fail "No template yet: run '$0 template' first."
+  dir="$DATA/$2"
+  [ ! -e "$dir" ] || fail "$dir already exists; nothing changed."
+  mkdir -p "$dir"/{racers,cars,videos,logs,imagery,slides}
+  db="$dir/derbynet.sqlite3"
+  cp "$TEMPLATE" "$db"
+  chmod 664 "$db"
+  sqlite3 -bail "$db" <<SQL
+INSERT INTO RaceInfo(itemkey, itemvalue) VALUES
+  ('photo-directory', '$dir/racers'), ('car-photo-directory', '$dir/cars'),
+  ('video-directory', '$dir/videos'), ('logs-directory', '$dir/logs'),
+  ('card-pack_name', '${3//\'/\'\'}');
+SQL
+  chown -R www-data:www-data "$DATA/${2%%/*}"
+  echo "Created $2"
+  ;;
+*)
+  sed -n '2,12s/^# \{0,1\}//p' "$0"
+  exit 1
+  ;;
+esac
