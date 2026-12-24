@@ -39,6 +39,11 @@ install -d -m 775 -o root -g lp /var/log/JaguarLog "$Z/config"
 
 echo "== print filters and the printer profile"
 install -m 755 -o root -g root "$Z/rastertojg" "$Z/pdftojgpdf" /usr/lib/cups/filter/
+# A corrected copy of the driver, for clean black text; see fix-zebra-driver.py.
+FIXED="$(mktemp)"
+python3 "$(dirname "$0")/fix-zebra-driver.py" "$Z/rastertojg" "$FIXED"
+install -m 755 -o root -g root "$FIXED" /usr/lib/cups/filter/rastertojg-fixed
+rm -f "$FIXED"
 install -m 644 -o root -g root "$Z/ZebraZC300Printer.ppd" /usr/share/cups/model/
 
 echo "== the queue: $QUEUE -> socket://$IP:9100"
@@ -58,6 +63,11 @@ PPD="/etc/cups/ppd/$QUEUE.ppd"
 cp -n "$PPD" "$PPD.orig"
 sed -i 's/^\*DefaultRibbonCombination:.*/*DefaultRibbonCombination: 1FrontYmckoBackYmcko/' "$PPD"
 grep -n '^\*DefaultRibbonCombination' "$PPD"
+
+echo "== use the corrected driver"
+sed -i '/^\*cupsFilter:/s#/rastertojg"#/rastertojg-fixed"#' "$PPD"
+grep -n '^\*cupsFilter' "$PPD"
+systemctl restart cups
 
 echo
 lpstat -p "$QUEUE"

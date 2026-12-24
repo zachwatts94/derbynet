@@ -90,17 +90,18 @@ function card_run($argv) {
 // Renders each page of a PDF to a PNG.  Returns an array of PNG binary strings,
 // or false.  Uses Ghostscript, which CUPS needs anyway.  Draws at 4x and scales
 // down, for smooth edges.
-function card_pdf_to_pngs($pdf, $dpi = 200) {
+function card_pdf_to_pngs($pdf, $dpi = 200, $gs_options = array()) {
   $dir = sys_get_temp_dir().'/card-preview-'.bin2hex(random_bytes(6));
   if (!@mkdir($dir, 0700)) {
     return false;
   }
   $pngs = array();
   if (file_put_contents($dir.'/in.pdf', $pdf) !== false) {
-    list($code, $out, $err) = card_run(array('gs', '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER',
+    list($code, $out, $err) = card_run(array_merge(array('gs', '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER',
                                              '-sDEVICE=png16m', '-dDownScaleFactor=4',
                                              '-r'.(4 * intval($dpi)),
-                                             '-sOutputFile='.$dir.'/page-%d.png', $dir.'/in.pdf'));
+                                             '-sOutputFile='.$dir.'/page-%d.png'),
+                                       $gs_options, array($dir.'/in.pdf')));
     if ($code == 0) {
       for ($i = 1; is_file($dir.'/page-'.$i.'.png'); ++$i) {
         $pngs[] = file_get_contents($dir.'/page-'.$i.'.png');
@@ -114,33 +115,47 @@ function card_pdf_to_pngs($pdf, $dpi = 200) {
   return empty($pngs) ? false : $pngs;
 }
 
-// Zebra's Linux driver moves pure black pixels to the black ribbon panel, but
-// misreads the pixels at the left and right edges of every black shape, so black
-// text prints ragged and thin strokes vanish.  No driver setting avoids it.
-// Instead, send the card as a 300 dpi picture with smoothed edges and no pixel
-// darker than this, which the driver prints entirely with the color panels, like
-// the photos.  (The driver takes 1 as black, but not 4.)
-define('CARD_DARKEST', 8);
+// Zebra's Linux driver prints pure black (0,0,0) with the black ribbon panel and
+// everything else with the color panels, whose darkest mix looks washed out.  As
+// shipped, it also mangles the edges of whatever it takes as black; see
+// extras/card-printer/fix-zebra-driver.py for a corrected copy.
+//
+// So the card is sent as a 300 dpi picture with smoothed edges, in which only
+// text (never photos) is pure black, and only if the corrected driver is there.
+define('CARD_FIXED_DRIVER', '/usr/lib/cups/filter/rastertojg-fixed');
 define('CARD_PRINTER_DPI', 300);
+define('CARD_DARKEST_COLOR', 8);  // The driver takes 1 as black, but not 4.
+// Text pixels darker than this become black.  (Where gold lettering blends into
+// the blue band, the darkest mix is 94; that must not count.)
+define('CARD_BLACK_TEXT', 90);
+
+// True if red, green and blue of the color are all less than the limit.
+function card_darker_than($c, $limit) {
+  return (($c >> 16) & 0xff) < $limit && (($c >> 8) & 0xff) < $limit && ($c & 0xff) < $limit;
+}
 
 // Returns the PDF to send to the printer for the given card PDF, or false.
-function card_pdf_for_printer($pdf) {
+function card_pdf_for_printer($pdf, $use_black_panel) {
   require_once('fpdf/fpdf.php');
   $pngs = card_pdf_to_pngs($pdf, CARD_PRINTER_DPI);
-  if ($pngs === false) {
+  // The same card without its pictures: anything dark in it is text.
+  $texts = $use_black_panel
+      ? card_pdf_to_pngs($pdf, CARD_PRINTER_DPI, array('-dFILTERIMAGE')) : array();
+  if ($pngs === false || $texts === false) {
     return false;
   }
-  $darkest = (CARD_DARKEST << 16) | (CARD_DARKEST << 8) | CARD_DARKEST;
+  $darkest = (CARD_DARKEST_COLOR << 16) | (CARD_DARKEST_COLOR << 8) | CARD_DARKEST_COLOR;
   $out = null;
-  foreach ($pngs as $png) {
+  foreach ($pngs as $i => $png) {
     $im = imagecreatefromstring($png);
+    $text = isset($texts[$i]) ? imagecreatefromstring($texts[$i]) : false;
     $w = imagesx($im);
     $h = imagesy($im);
     for ($y = 0; $y < $h; ++$y) {
       for ($x = 0; $x < $w; ++$x) {
-        $c = imagecolorat($im, $x, $y);
-        if ((($c >> 16) & 0xff) < CARD_DARKEST && (($c >> 8) & 0xff) < CARD_DARKEST
-            && ($c & 0xff) < CARD_DARKEST) {
+        if ($text && card_darker_than(imagecolorat($text, $x, $y), CARD_BLACK_TEXT)) {
+          imagesetpixel($im, $x, $y, 0);
+        } else if (card_darker_than(imagecolorat($im, $x, $y), CARD_DARKEST_COLOR)) {
           imagesetpixel($im, $x, $y, $darkest);
         }
       }
@@ -169,7 +184,7 @@ function card_submit($racerid, $sides, $copies) {
   if ($pdf === false) {
     return array(false, 'Could not generate the card PDF.', '');
   }
-  $pdf = card_pdf_for_printer($pdf);
+  $pdf = card_pdf_for_printer($pdf, is_file(CARD_FIXED_DRIVER));
   if ($pdf === false) {
     return array(false, 'Could not prepare the card for the printer.', '');
   }

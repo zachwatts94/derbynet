@@ -54,6 +54,15 @@ address outside the DHCP range).  If it changes:
   `show_lattice` (default `true`) turns the diamond crosshatch pattern in the
   card background on or off: `return array('show_lattice' => false);`
 
+## Black text
+
+Zebra's driver (`rastertojg`) damages the edges of black text.  `fix-zebra-driver.py`
+writes a corrected copy, `rastertojg-fixed`, which `setup-zc300-queue.sh` installs
+beside the original and selects on the `*cupsFilter` line of the queue's PPD.
+DerbyNet prints text with the black ribbon panel only if that file exists;
+otherwise it uses the color panels, which look washed out.  To undo, change the
+`*cupsFilter` line back, delete `rastertojg-fixed`, and restart CUPS.
+
 ## Photos and cropping
 
 * **Shapes:** headshots are cropped 3:4 (tall) and car photos 8:5 (wide); both are
