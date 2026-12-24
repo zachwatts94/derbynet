@@ -88,7 +88,8 @@ function card_run($argv) {
 }
 
 // Renders each page of a PDF to a PNG.  Returns an array of PNG binary strings,
-// or false.  Uses Ghostscript, which CUPS needs anyway.
+// or false.  Uses Ghostscript, which CUPS needs anyway.  Draws at 4x and scales
+// down, for smooth edges.
 function card_pdf_to_pngs($pdf, $dpi = 200) {
   $dir = sys_get_temp_dir().'/card-preview-'.bin2hex(random_bytes(6));
   if (!@mkdir($dir, 0700)) {
@@ -97,8 +98,8 @@ function card_pdf_to_pngs($pdf, $dpi = 200) {
   $pngs = array();
   if (file_put_contents($dir.'/in.pdf', $pdf) !== false) {
     list($code, $out, $err) = card_run(array('gs', '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER',
-                                             '-sDEVICE=png16m', '-dTextAlphaBits=4', '-dGraphicsAlphaBits=4',
-                                             '-r'.intval($dpi),
+                                             '-sDEVICE=png16m', '-dDownScaleFactor=4',
+                                             '-r'.(4 * intval($dpi)),
                                              '-sOutputFile='.$dir.'/page-%d.png', $dir.'/in.pdf'));
     if ($code == 0) {
       for ($i = 1; is_file($dir.'/page-'.$i.'.png'); ++$i) {
@@ -113,6 +114,52 @@ function card_pdf_to_pngs($pdf, $dpi = 200) {
   return empty($pngs) ? false : $pngs;
 }
 
+// Zebra's Linux driver moves pure black pixels to the black ribbon panel, but
+// misreads the pixels at the left and right edges of every black shape, so black
+// text prints ragged and thin strokes vanish.  No driver setting avoids it.
+// Instead, send the card as a 300 dpi picture with smoothed edges and no pixel
+// darker than this, which the driver prints entirely with the color panels, like
+// the photos.  (The driver takes 1 as black, but not 4.)
+define('CARD_DARKEST', 8);
+define('CARD_PRINTER_DPI', 300);
+
+// Returns the PDF to send to the printer for the given card PDF, or false.
+function card_pdf_for_printer($pdf) {
+  require_once('fpdf/fpdf.php');
+  $pngs = card_pdf_to_pngs($pdf, CARD_PRINTER_DPI);
+  if ($pngs === false) {
+    return false;
+  }
+  $darkest = (CARD_DARKEST << 16) | (CARD_DARKEST << 8) | CARD_DARKEST;
+  $out = null;
+  foreach ($pngs as $png) {
+    $im = imagecreatefromstring($png);
+    $w = imagesx($im);
+    $h = imagesy($im);
+    for ($y = 0; $y < $h; ++$y) {
+      for ($x = 0; $x < $w; ++$x) {
+        $c = imagecolorat($im, $x, $y);
+        if ((($c >> 16) & 0xff) < CARD_DARKEST && (($c >> 8) & 0xff) < CARD_DARKEST
+            && ($c & 0xff) < CARD_DARKEST) {
+          imagesetpixel($im, $x, $y, $darkest);
+        }
+      }
+    }
+    $file = tempnam(sys_get_temp_dir(), 'card-');
+    imagepng($im, $file);
+    $w_pt = $w * 72 / CARD_PRINTER_DPI;
+    $h_pt = $h * 72 / CARD_PRINTER_DPI;
+    if (!$out) {
+      $out = new FPDF('L', 'pt', array($h_pt, $w_pt));
+      $out->SetAutoPageBreak(false);
+    }
+    $out->AddPage();
+    $out->Image($file, 0, 0, $w_pt, $h_pt, 'PNG');
+    @unlink($file);
+  }
+  return $out->Output('S');
+}
+
 // Sends one card to the printer.  Returns array(ok, message, cups_id).
 function card_submit($racerid, $sides, $copies) {
   global $db;
@@ -121,6 +168,10 @@ function card_submit($racerid, $sides, $copies) {
   $pdf = card_pdf($racerid, $sides);
   if ($pdf === false) {
     return array(false, 'Could not generate the card PDF.', '');
+  }
+  $pdf = card_pdf_for_printer($pdf);
+  if ($pdf === false) {
+    return array(false, 'Could not prepare the card for the printer.', '');
   }
 
   $file = tempnam(sys_get_temp_dir(), 'card-');
