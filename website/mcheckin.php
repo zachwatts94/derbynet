@@ -82,6 +82,7 @@ $(function() {
   <div id="switch-to-camera-button" onclick="on_switch_to_camera_cllicked();">Switch to Camera</div>
 </div>
 
+<input type="file" id="device-camera" accept="image/*" capture="environment" style="display: none"/>
 <audio id="beep" src="img/barcode.mp3"></audio>
 <div id="flash-overlay"></div>
 

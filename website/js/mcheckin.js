@@ -99,68 +99,114 @@ var g_current_racer = {};
 //  - { racerid: racerid }
 
 
+// Until a camera has been opened, browsers don't say which cameras there are, so
+// the first time just ask for one that faces away from the user.
+var g_camera_opened = false;
+var g_scanner_controls = false;
+
+function fit_preview() {
+  var preview = $("#preview")[0];
+  if (!preview.videoWidth || !preview.videoHeight) {
+    return;
+  }
+  var max_height = $("#camera-div").height() - $("#device-picker-div").height();
+  var aspect = preview.videoWidth / preview.videoHeight;
+
+  if (max_height >= $(window).width() / aspect) {
+    console.log('Limiting video preview by width');
+    // Display at max width in order not to be too tall
+    $("#preview").css({'min-height': 0,
+                       'height': 'auto',
+                       'min-width': '100%',
+                       'margin-left': 'auto'
+                      });
+  } else {
+    console.log('Limiting video preview by HEIGHT');
+    var width = max_height * aspect;
+    $("#preview").css({'min-height': max_height,
+                       'height': max_height,
+                       'min-width': width + 'px',
+                       'margin-left': ($("#camera-div").width() - width) / 2,
+                      });
+  }
+}
+
+function has_live_camera() {
+  var preview = $("#preview")[0];
+  return preview.srcObject && preview.srcObject.active && preview.videoWidth > 0;
+}
+
+function report_no_camera(reason) {
+  report_trouble("Live camera isn't available (" + reason + ").  " +
+                 "The photo buttons will open this device's own camera instead.");
+}
+
 async function on_device_selection(selectq) {
+  if (g_scanner_controls) {
+    g_scanner_controls.stop();
+    g_scanner_controls = false;
+  }
+
   // If a stream is already open, stop it.
-  stream = document.getElementById("preview").srcObject;
-  if (stream != null) {
-    stream.getTracks().forEach(function(track) {
+  var old_stream = document.getElementById("preview").srcObject;
+  if (old_stream != null) {
+    old_stream.getTracks().forEach(function(track) {
       track.stop();
     });
-  }	
+  }
 
   mobile_select_refresh($("#device-picker"));
-  
-  let device_id = selectq.find(':selected').val();
-  let video_constraint = {deviceId: device_id,
-                          // width: $("#preview").width(),
-                          // height: $("#preview").height()
-                         };
+
+  if (!navigator.mediaDevices) {
+    report_no_camera("this page needs https");
+    return;
+  }
+
+  let device_id = g_camera_opened ? selectq.find(':selected').val() : '';
+  let video_constraint = {width: {ideal: 1920}, height: {ideal: 1440}};
+  if (device_id) {
+    video_constraint.deviceId = device_id;
+  } else {
+    video_constraint.facingMode = 'environment';
+  }
 
   navigator.mediaDevices.getUserMedia({video: video_constraint})
     .then(function(stream) {
       var tracks = stream.getTracks();
       if (tracks.length < 1) {
-        report_trouble("No video streams available.");
+        report_no_camera("no video");
         return;
       }
+      $("#preview")[0].srcObject = stream;
 
-      var settings = tracks[0].getSettings();
-
-      var max_height = $("#camera-div").height() - $("#device-picker-div").height();
-      var aspect = settings.hasOwnProperty('aspectRatio') ? settings.aspectRatio
-          : settings.width / settings.height;
-
-      if (max_height >= $(window).width() / aspect) {
-        console.log('Limiting video preview by width');
-        // Display at max width in order not to be too tall
-        $("#preview").css({'min-height': 0,
-                           'height': 'auto',
-                           'min-width': '100%',
-                           'margin-left': 'auto'
-                          });
-      } else {
-        console.log('Limiting video preview by HEIGHT');
-        var width = max_height * aspect;
-        $("#preview").css({'min-height': max_height,
-                           'height': max_height,
-                           'min-width': width + 'px',
-                           'margin-left': ($("#camera-div").width() - width) / 2,
-                          });
+      if (!g_camera_opened) {
+        // Now the browser will list the cameras; show the one in use.
+        video_devices(tracks[0].getSettings().deviceId, function(found, options) {
+          if (found) {
+            g_camera_opened = true;
+            selectq.empty().append(options);
+            mobile_select_refresh(selectq);
+          }
+        });
       }
 
       if (g_decode_barcodes) {
-        codeReader.decodeFromStream(stream, 'preview',
+        return codeReader.decodeFromStream(stream, 'preview',
                                     function(result, error, control) {
                                       if (result) {
                                         console.log("Recognized barcode:", result);
                                         on_recognized_barcode(result);
                                       } else if (error && error.getKind() != "NotFoundException") {
-                                        report_trouble("ZXing error: " + error.getKind() + "\n\n" +
-                                                       error.toString());
+                                        // A misread; the next look will probably do better.
                                         console.log('error', error.getKind(), error);
                                       }
-                                    });
+                                    })
+          .then(function(controls) { g_scanner_controls = controls; });
       }
+    })
+    .catch(function(error) {
+      console.error('camera', error);
+      report_no_camera(error.name == 'NotAllowedError' ? "permission was not given" : error.name);
     });
 }
 
@@ -204,7 +250,7 @@ function set_current_racer(json) {
                          "  " + racer.carnumber + " " + racer.carname);
     update_thumbnail('head', racer.headshot);
     update_checked_in(racer.passed);
-    update_thumbnail('car',  racer.carphoto);
+    update_thumbnail('car',  racer.car_photo);
   }
 }
 
@@ -214,73 +260,96 @@ function dismiss_greetings() {
   show_camera();
 }
 
-var g_autocrop = false;
+var g_autocrop = true;
 function on_autocrop_button_click() {
   g_autocrop = ! g_autocrop;
   $("#autocrop-button").toggleClass('passed', g_autocrop);
   announce_hover('Autocrop is ' + (g_autocrop ? "ON" : "OFF"));
 }
 
+const MAX_PHOTO_SIZE = 1920;
+
 function capture_photo(repo) {
+  if (has_live_camera()) {
+    var preview = $("#preview")[0];
+    upload_picture(preview, preview.videoWidth, preview.videoHeight, repo, g_current_racer);
+  } else {
+    // Without live video, let the phone's own camera take the picture.  That
+    // needs neither https nor permission for this page to use the camera.
+    var racer = g_current_racer;
+    $("#device-camera").val('').off('change').on('change', function() {
+      if (this.files.length > 0) {
+        upload_file(this.files[0], repo, racer);
+      }
+    }).trigger('click');
+  }
+  return false;
+}
+
+function upload_file(file, repo, racer) {
+  var url = URL.createObjectURL(file);
+  var img = new Image();
+  img.onload = function() {
+    upload_picture(img, img.naturalWidth, img.naturalHeight, repo, racer);
+    URL.revokeObjectURL(url);
+  };
+  img.onerror = function() {
+    URL.revokeObjectURL(url);
+    report_trouble("That picture can't be read.");
+  };
+  img.src = url;
+}
+
+// source is a <video> or <img> of the given size
+function upload_picture(source, width, height, repo, racer) {
   var photo_base_name = 'mobile-' + repo + '-' +
       // Only one of barcode and racerid will be populated
-      (g_current_racer['barcode'] || '') + (g_current_racer['racerid'] || '');
+      (racer['barcode'] || '') + (racer['racerid'] || '');
 
-  var width = $("#preview").width();
-  var height = $("#preview").height();
-  var preview = $("#preview")[0];
-  var stream = preview.srcObject;
-  
+  var scale = Math.min(1, MAX_PHOTO_SIZE / Math.max(width, height));
   var canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  canvas.getContext('2d').drawImage($("#preview")[0], 0, 0, width, height);
-  var image_data_url = canvas.toDataURL('image/jpeg');
-  canvas.remove();
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
 
-  var byteString = atob(image_data_url.split(',')[1]);
+  canvas.toBlob(function(blob) {
+    if (!blob) {
+      report_trouble("Couldn't capture a picture; please try again.");
+      return;
+    }
+    // stuff into a form, so server can receive it as a standard file upload
+    var form_data = new FormData();
+    form_data.append('action', 'photo.upload');
+    if (racer['barcode']) {
+      form_data.append('barcode', racer['barcode']);
+    } else {
+      form_data.append('racerid', racer['racerid']);
+    }
+    form_data.append('repo', repo);
+    form_data.append('photo', blob, photo_base_name + ".jpg");
+    if (g_autocrop && repo == 'head') {
+      form_data.append('autocrop', '1');
+    }
 
-  // write the bytes of the string to an ArrayBuffer
-  var ab = new ArrayBuffer(byteString.length);
-  var ia = new Uint8Array(ab);
-  for (var i = 0; i < byteString.length; i++) {
-    ia[i] = byteString.charCodeAt(i);
-  }
-
-  var blob = new Blob([ab], {type: 'image/jpeg'});
-
-  // stuff into a form, so server can receive it as a standard file upload
-  var form_data = new FormData();
-  form_data.append('action', 'photo.upload');
-  if (g_current_racer['barcode']) {
-    form_data.append('barcode', g_current_racer['barcode']);
-  } else {
-    form_data.append('racerid', g_current_racer['racerid']);
-  }
-  form_data.append('repo', repo);
-  form_data.append('photo', blob, photo_base_name + ".jpg");
-  if (g_autocrop && repo == 'head') {
-    form_data.append('autocrop', '1');
-  }
-  console.log(form_data.keys());
-
-  $.ajax('action.php?query=photo.upload-mobile',
-         {type: 'POST',
-          data: form_data,
-          contentType: false,
-          processData: false,
-          success: function(data) {
-            if (data.outcome.summary != 'success') {
-              report_trouble('Upload ' + data.outcome.code + ': ' + data.outcome.description);
-              console.log('Failed upload', data);
-            } else if (data.hasOwnProperty('thumbnail')) {
-              update_thumbnail(repo, data['thumbnail']);
+    announce_hover('Saving photo...');
+    $.ajax('action.php?query=photo.upload-mobile',
+           {type: 'POST',
+            data: form_data,
+            contentType: false,
+            processData: false,
+            success: function(data) {
+              if (data.outcome.summary != 'success') {
+                report_trouble('Upload ' + data.outcome.code + ': ' + data.outcome.description);
+                console.log('Failed upload', data);
+              } else if (data.hasOwnProperty('thumbnail') && racer === g_current_racer) {
+                update_thumbnail(repo, data['thumbnail']);
+              }
+            },
+            error: function() {
+              report_trouble("The photo was NOT saved: couldn't reach the server.  Please try again.");
             }
-          }
-         });
-
-  
-  return false;
+           });
+  }, 'image/jpeg', 0.92);
 }
 
 
@@ -414,6 +483,10 @@ function on_resize() {
 }
 
 $(function() {
+  // The picture's shape is known only once video arrives, and changes if the
+  // phone is turned.
+  $("#preview").on('loadedmetadata resize', fit_preview);
+
   if (typeof(navigator.mediaDevices) == 'undefined') {
     $("#trouble").removeClass('hidden');
     if (window.location.protocol == 'http:') {
@@ -422,7 +495,8 @@ $(function() {
       $("#trouble")
         .empty()
         .append("<p>No camera access is available.  " +
-                "You may need to switch to <a href='" +  https_url + "'>" + https_url + "</a></p>");
+                "The photo buttons will open this device's own camera instead.  " +
+                "For live video, switch to <a href='" +  https_url + "'>" + https_url + "</a></p>");
     }
   } else {
     navigator.mediaDevices.ondevicechange = function(event) {
