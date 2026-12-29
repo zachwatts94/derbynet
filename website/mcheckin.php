@@ -22,11 +22,13 @@ require_permission(PHOTO_UPLOAD_PERMISSION);
 
 <meta http-equiv="Content-Type" content="text/html; charset=UTF-8"/>
 <title>Mobile Check-In</title>
+<!-- maximum-scale keeps iPhones from zooming in on the search box; pinching still works -->
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1"/>
 <link rel="stylesheet" type="text/css" href="css/jquery-ui.min.css"/>
 <?php require('inc/stylesheet.inc'); ?>
 <link rel="stylesheet" type="text/css" href="css/mobile.css"/>
 <link rel="stylesheet" type="text/css" href="css/camera.css"/>
-<link rel="stylesheet" type="text/css" href="css/mcheckin.css"/>
+<link rel="stylesheet" type="text/css" href="css/mcheckin.css?v=<?php echo @filemtime('css/mcheckin.css') ?: time(); ?>"/>
 <script type="text/javascript" src="js/jquery.js"></script>
 <script type="text/javascript" src="js/jquery-ui.min.js"></script>
 <script type="text/javascript" src="js/mobile.js"></script>
@@ -34,7 +36,7 @@ require_permission(PHOTO_UPLOAD_PERMISSION);
 <script type="text/javascript" src="js/adapter.js"></script>
 <script type="text/javascript" src="js/video-device-picker.js"></script>
 <script type="text/javascript" src="js/zxing.js"></script>
-<script type="text/javascript" src="js/mcheckin.js"></script>
+<script type="text/javascript" src="js/mcheckin.js?v=<?php echo @filemtime('js/mcheckin.js') ?: time(); ?>"></script>
 <script type="text/javascript">
 //window.addEventListener('resize', function(event) { report_trouble('resize event'); });
 //window.addEventListener('orientationchange', function(event) { report_trouble('orientationchange event'); });
