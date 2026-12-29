@@ -273,17 +273,58 @@ div#racer-list {
   white-space: normal;  /* Cancel the nowrap from mobile.css */
 }
 
-#switch-to-camera-button {
-  position: fixed;
-  bottom: 0px;
-  left: 0px;
-  right: 0px;
-  height: 10vh;
-  font-size: 6vh;
-  line-height: 1.5;
-  background: #4444ff;
-  color: white;
+#racer-list li p {
+  margin: 0;
+  font-size: 2.2vh;
+  color: #555555;
+}
+
+#racer-search-bar {
+  position: sticky;
+  top: 0px;
+  z-index: 10;
+  display: flex;
+  padding: 1vh;
+  background: #023882;
+}
+#racer-search {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  height: 8vh;
+  padding: 0 2vh;
+  font-size: 4vh;
+  border: none;
+  border-radius: 1vh;
+  background: white;
+  -webkit-appearance: none;
+}
+#scan-barcode-button {
+  margin-left: 1vh;
+  padding: 1vh 2vh;
+  font-size: 2.4vh;
+  line-height: 3vh;
   text-align: center;
+  color: white;
+  cursor: pointer;
+}
+#no-racers-found {
+  font-size: 4vh;
+  text-align: center;
+}
+
+#back-to-list-button {
+  position: absolute;
+  left: 2vh;
+  bottom: 2vh;
+  z-index: 10;
+  padding: 1.5vh 3vh;
+  font-size: 4vh;
+  line-height: 1;
+  border-radius: 1vh;
+  background: #023882;
+  color: white;
+  cursor: pointer;
 }
 
 /* TODO @media (min-aspect-ratio: 8/5) { ... } */

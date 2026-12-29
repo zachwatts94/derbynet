@@ -24,8 +24,16 @@ function close_announce_hover() {
     $("#announce-hover").addClass('hidden'); });
 }
 
+// Keeps using a camera that's already open, because some phones ask for permission
+// each time a page opens one.
 function show_camera() {
-  build_device_picker($("#device-picker"), /*include_remote*/false, on_device_selection);
+  if (has_live_camera()) {
+    $("#preview")[0].play();
+    fit_preview();
+    update_scanner();
+  } else if (!g_camera_pending) {
+    build_device_picker($("#device-picker"), /*include_remote*/false, on_device_selection);
+  }
 }
 
 function using_landscape() {
@@ -35,6 +43,7 @@ function using_landscape() {
 }
 
 function before_show_slide_in() {
+  $("#slide-in").stop(true, true);
   if (using_landscape()) {
     $("#slide-in").css({'width': '0px',
                         'height': '100vh',
@@ -83,11 +92,11 @@ function show_racer_list() {
   // The device-picker shows through #racer-list if it's not hidden, for reasons
   // I don't understand.
   $("#camera-div").addClass('hidden');
-  $("#racer-list").show('slide', {direction: 'left'});
+  $("#racer-list").stop(true, true).show('slide', {direction: 'left'});
 }
 function hide_racer_list(afterfn = false) {
   $("#camera-div").removeClass('hidden');
-  $("#racer-list").hide('slide', {direction: 'left'}, afterfn);
+  $("#racer-list").stop(true, true).hide('slide', {direction: 'left'}, afterfn);
 }
 
 var codeReader = new ZXingBrowser.BrowserMultiFormatOneDReader();
@@ -102,7 +111,32 @@ var g_current_racer = {};
 // Until a camera has been opened, browsers don't say which cameras there are, so
 // the first time just ask for one that faces away from the user.
 var g_camera_opened = false;
+var g_camera_pending = false;
+// True while looking for a barcode, rather than photographing a chosen racer.
+var g_scanning = false;
 var g_scanner_controls = false;
+
+// Starts or stops looking for barcodes, according to g_scanning.
+function update_scanner() {
+  if (g_scanner_controls) {
+    g_scanner_controls.stop();
+    g_scanner_controls = false;
+  }
+  $("#preview-overlay").toggleClass('hidden', !g_scanning);
+  if (g_decode_barcodes && g_scanning && has_live_camera()) {
+    g_scanner_controls = codeReader.scan($("#preview")[0], function(result, error) {
+      if (result) {
+        console.log("Recognized barcode:", result);
+        on_recognized_barcode(result);
+      }
+    });
+  }
+}
+
+function on_video_size() {
+  fit_preview();
+  update_scanner();
+}
 
 function fit_preview() {
   var preview = $("#preview")[0];
@@ -142,11 +176,6 @@ function report_no_camera(reason) {
 }
 
 async function on_device_selection(selectq) {
-  if (g_scanner_controls) {
-    g_scanner_controls.stop();
-    g_scanner_controls = false;
-  }
-
   // If a stream is already open, stop it.
   var old_stream = document.getElementById("preview").srcObject;
   if (old_stream != null) {
@@ -170,6 +199,7 @@ async function on_device_selection(selectq) {
     video_constraint.facingMode = 'environment';
   }
 
+  g_camera_pending = true;
   navigator.mediaDevices.getUserMedia({video: video_constraint})
     .then(function(stream) {
       var tracks = stream.getTracks();
@@ -178,6 +208,7 @@ async function on_device_selection(selectq) {
         return;
       }
       $("#preview")[0].srcObject = stream;
+      $("#preview")[0].play();
 
       if (!g_camera_opened) {
         // Now the browser will list the cameras; show the one in use.
@@ -190,28 +221,16 @@ async function on_device_selection(selectq) {
         });
       }
 
-      if (g_decode_barcodes) {
-        return codeReader.decodeFromStream(stream, 'preview',
-                                    function(result, error, control) {
-                                      if (result) {
-                                        console.log("Recognized barcode:", result);
-                                        on_recognized_barcode(result);
-                                      } else if (error && error.getKind() != "NotFoundException") {
-                                        // A misread; the next look will probably do better.
-                                        console.log('error', error.getKind(), error);
-                                      }
-                                    })
-          .then(function(controls) { g_scanner_controls = controls; });
-      }
     })
     .catch(function(error) {
       console.error('camera', error);
       report_no_camera(error.name == 'NotAllowedError' ? "permission was not given" : error.name);
-    });
+    })
+    .then(function() { g_camera_pending = false; });
 }
 
 function on_recognized_barcode(result) {
-  if (g_current_racer['barcode'] == result.text) {
+  if (!g_scanning || g_current_racer['barcode'] == result.text) {
     return;
   }
   if (!result.text.startsWith("PWD")) {
@@ -231,8 +250,10 @@ function on_recognized_barcode(result) {
                  barcode: result.text
                 },
           success: function(json) {
-            set_current_racer(json);
-            show_slide_in();
+            if (g_in_camera) {
+              set_current_racer(json);
+              show_slide_in();
+            }
           }
          });
 }
@@ -341,8 +362,13 @@ function upload_picture(source, width, height, repo, racer) {
               if (data.outcome.summary != 'success') {
                 report_trouble('Upload ' + data.outcome.code + ': ' + data.outcome.description);
                 console.log('Failed upload', data);
-              } else if (data.hasOwnProperty('thumbnail') && racer === g_current_racer) {
-                update_thumbnail(repo, data['thumbnail']);
+              } else {
+                if (data.hasOwnProperty('thumbnail') && racer === g_current_racer) {
+                  update_thumbnail(repo, data['thumbnail']);
+                }
+                if (!g_in_camera) {
+                  refresh_racer_list();
+                }
               }
             },
             error: function() {
@@ -402,6 +428,7 @@ function refresh_racer_list() {
          {type: 'GET',
           data: {query: 'racer.list'},
           success: function(json) {
+            var scroll = $("#racer-list").scrollTop();
             $("#racer-list ul").empty();
             for (var ri = 0; ri < json['racers'].length; ++ri) {
               var r = json['racers'][ri];
@@ -410,20 +437,68 @@ function refresh_racer_list() {
                 entry += ', ' + r['carnumber'];
               }
               entry += ', ' + r['partition'];
-              $("<li>").text(entry).attr('racerid', r['racerid']).appendTo("#racer-list ul")
-                .on('click', function(event) { on_racer_chosen_from_list($(event.target).attr('racerid')); });
+              var done = [];
+              if (r['headshot']) done.push('racer photo');
+              if (r['car_photo']) done.push('car photo');
+              if (r['passed']) done.push('checked in');
+              $("<li>").text(entry).attr('racerid', r['racerid'])
+                .append($("<p>").text(done.length ? '\u2713 ' + done.join(', ') : 'Nothing done yet'))
+                .data('search', entry.toLowerCase())
+                .appendTo("#racer-list ul")
+                .on('click', function(event) {
+                  on_racer_chosen_from_list($(event.currentTarget).attr('racerid'));
+                });
             }
+            filter_racer_list();
+            $("#racer-list").scrollTop(scroll);
           }});
 }
 
-function on_racer_chosen_from_list(racerid) {
-  g_current_racer = {racerid: racerid};
-  hide_racer_list();
-  show_camera();
-  before_show_slide_in();
+// Shows only racers matching every word typed: any part of a name, car number, or den.
+function filter_racer_list() {
+  var words = $("#racer-search").val().toLowerCase().split(/[\s,]+/);
+  var found = 0;
+  $("#racer-list li").each(function() {
+    var text = $(this).data('search');
+    var match = words.every(function(w) { return text.includes(w); });
+    $(this).toggle(match);
+    found += match;
+  });
+  $("#no-racers-found").toggleClass('hidden', found > 0);
+}
 
-  $("#flash-overlay").css({display: 'block'}).fadeOut(800);
-  $("#beep")[0].play();
+// Going from the list to the camera adds a step to the browser's history, so that
+// every way of going "back" returns to the list instead of leaving the page.
+var g_in_camera = false;
+
+function enter_camera(scanning) {
+  if (g_in_camera) {
+    return;
+  }
+  g_in_camera = true;
+  $("#racer-search").blur();
+  g_scanning = scanning;
+  history.pushState({camera: true}, '');
+  before_show_slide_in();
+  hide_racer_list(show_camera);
+}
+
+function return_to_list() {
+  g_in_camera = false;
+  g_scanning = false;
+  update_scanner();
+  hide_slide_in();
+  $("#racer-search").val('');
+  refresh_racer_list();
+  show_racer_list();
+}
+
+function on_racer_chosen_from_list(racerid) {
+  if (g_in_camera) {
+    return;
+  }
+  g_current_racer = {racerid: racerid};
+  enter_camera(/*scanning*/false);
 
   $.ajax('action.php',
          {type: 'GET',
@@ -431,28 +506,19 @@ function on_racer_chosen_from_list(racerid) {
                  racerid: racerid
                 },
           success: function(json) {
-            set_current_racer(json);
-            show_slide_in();
+            if (g_in_camera) {
+              set_current_racer(json);
+              show_slide_in();
+            }
           }
          });
 }
 
-function on_switch_to_camera_cllicked() {
+function on_scan_barcode_clicked() {
+  g_current_racer = {};
   update_thumbnail('head', '');
   update_thumbnail('car', '');
-  before_show_slide_in();
-
-  hide_racer_list(function() {
-    show_camera();
-  });
-}
-
-
-function on_preview_click() {
-  hide_slide_in();
-
-  refresh_racer_list();
-  show_racer_list();
+  enter_camera(/*scanning*/true);
 }
 
 
@@ -478,14 +544,38 @@ function on_resize() {
         show_slide_in(function () { g_restore_slidein_timeout = false; });
       }, 500);
     }
-    on_device_selection($("#device-picker"));
+    fit_preview();
   }
 }
 
 $(function() {
   // The picture's shape is known only once video arrives, and changes if the
   // phone is turned.
-  $("#preview").on('loadedmetadata resize', fit_preview);
+  $("#preview").on('loadedmetadata resize', on_video_size);
+
+  $("#racer-search").on('input', filter_racer_list)
+    .on('keydown', function(event) {
+      if (event.key == 'Enter') {
+        $(this).blur();  // Put the keyboard away
+      }
+    });
+
+  if (history.state && history.state.camera) {
+    // The page was reloaded while showing the camera, but starts with the list.
+    history.replaceState(null, '');
+  }
+  $(window).on('popstate', function() {
+    if (g_in_camera) {
+      return_to_list();
+    }
+  });
+  $(".banner .back_button").prop('onclick', null).on('click', function() {
+    if (!g_in_camera) {
+      window.location = 'checkin.php';
+    } else {
+      history.back();
+    }
+  });
 
   if (typeof(navigator.mediaDevices) == 'undefined') {
     $("#trouble").removeClass('hidden');
@@ -500,8 +590,10 @@ $(function() {
     }
   } else {
     navigator.mediaDevices.ondevicechange = function(event) {
-      build_device_picker($("#device-picker"), /*include_remote*/false, on_device_selection);
+      if (!has_live_camera() && !g_camera_pending && $("#camera-div").is(':visible')) {
+        show_camera();
+      }
     };
-    $(window).resize(on_resize);
   }
+  $(window).resize(on_resize);
 });

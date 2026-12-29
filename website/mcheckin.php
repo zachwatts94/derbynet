@@ -67,8 +67,10 @@ $(function() {
     <select id="device-picker" ><option>Please wait</option></select>
   </div>
 
+  <div id="back-to-list-button" onclick="history.back();">&lsaquo; Racers</div>
+
   <div id="preview-container">
-    <video id="preview" autoplay muted playsinline onclick="on_preview_click()"> </video>
+    <video id="preview" autoplay muted playsinline> </video>
     <div id="preview-overlay">
       <div id="preview-overlay-content">
          Orient barcode like this.
@@ -78,8 +80,13 @@ $(function() {
 </div>
 
 <div id="racer-list">
+  <div id="racer-search-bar">
+    <input type="search" id="racer-search" placeholder="Find a racer"
+           autocomplete="off" autocorrect="off" spellcheck="false"/>
+    <div id="scan-barcode-button" onclick="on_scan_barcode_clicked();">Scan<br/>barcode</div>
+  </div>
   <ul class="mlistview"></ul>
-  <div id="switch-to-camera-button" onclick="on_switch_to_camera_cllicked();">Switch to Camera</div>
+  <p id="no-racers-found" class="hidden">No racers found.</p>
 </div>
 
 <input type="file" id="device-camera" accept="image/*" capture="environment" style="display: none"/>
